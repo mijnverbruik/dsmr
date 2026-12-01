@@ -32,7 +32,8 @@ defmodule DSMR.MixProject do
       {:benchee, "~> 1.3", only: :dev},
       {:decimal, "~> 3.1", optional: true},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:ex_doc, "~> 0.30", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.30", only: :dev, runtime: false},
+      {:stream_data, "~> 1.1", only: [:dev, :test]}
     ]
   end
 
