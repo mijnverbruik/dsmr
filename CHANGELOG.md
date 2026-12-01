@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0](https://github.com/mijnverbruik/dsmr/compare/v1.1.1...v2.0.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* known fields reject values of the wrong type (for example a measurement in `version`) with a ParseError instead of storing them. OBIS values in `unknown_fields` are now 5-tuples, and the serializer no longer accepts `{:obis, code}`. The unused type `DSMR.Telegram.obj_t/0` is removed. `DSMR.OBIS.get_obis/1`, `get_field/1` and `all_mappings/0` now include the power failures log code.
+
+### Features
+
+* enforce field value types and make DSMR.OBIS the single code table ([5101b63](https://github.com/mijnverbruik/dsmr/commit/5101b63bb65b59c8de23e07aaf9d86341ccdd5aa))
+
 ## [1.1.1](https://github.com/mijnverbruik/dsmr/compare/v1.1.0...v1.1.1) (2026-11-04)
 
 
