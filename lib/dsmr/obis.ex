@@ -3,13 +3,12 @@ defmodule DSMR.OBIS do
   OBIS code mappings used by the parser and serializer.
 
   OBIS codes identify the values contained in a DSMR telegram. This module maps
-  known codes to `%DSMR.Telegram{}` fields and exposes the reverse mapping used
-  by `DSMR.Telegram.to_string/1`.
+  known codes to `%DSMR.Telegram{}` and `%DSMR.MBusDevice{}` fields, in both
+  directions.
   """
 
   # Single source of truth for telegram fields: field => {OBIS string, value type}.
-  # Order matters - this defines the serialization order for telegrams.
-  # The value type drives the generated `DSMR.Telegram` struct typespec.
+  # The order is the serialization order.
   #
   # Measurement fields carry the spec-defined value format as
   # `{:measurement, {integer_digits, decimals}}` (e.g. F9(3,3) => `{6, 3}`),
@@ -27,7 +26,7 @@ defmodule DSMR.OBIS do
     electricity_currently_returned: {"1-0:2.7.0", {:measurement, {2, 3}}},
     power_failures_count: {"0-0:96.7.21", :string},
     power_failures_long_count: {"0-0:96.7.9", :string},
-    power_failures_log: {nil, :power_failures_log},
+    power_failures_log: {"1-0:99.97.0", :power_failures_log},
     voltage_sags_l1_count: {"1-0:32.32.0", :string},
     voltage_sags_l2_count: {"1-0:52.32.0", :string},
     voltage_sags_l3_count: {"1-0:72.32.0", :string},
@@ -54,29 +53,61 @@ defmodule DSMR.OBIS do
     currently_returned_l3: {"1-0:62.7.0", {:measurement, {2, 3}}}
   ]
 
+  # M-Bus device fields repeat per channel; the channel takes the place of
+  # the "*". `legacy_gas_reading` is the DSMR 2.x form of `last_reading`.
+  @mbus_field_mappings [
+    device_type: "0-*:24.1.0",
+    equipment_id: "0-*:96.1.0",
+    last_reading: "0-*:24.2.1",
+    valve_position: "0-*:24.4.0",
+    legacy_gas_reading: "0-*:24.3.0"
+  ]
+
+  to_list = fn obis ->
+    obis |> String.split(["-", ":", "."]) |> Enum.map(&String.to_integer/1)
+  end
+
+  @telegram_fields_by_obis Map.new(@telegram_field_definitions, fn {field, {obis, type}} ->
+                             {to_list.(obis), {field, type}}
+                           end)
+
+  @mbus_fields_by_obis Map.new(@mbus_field_mappings, fn {field, "0-*:" <> rest} ->
+                         {to_list.(rest), field}
+                       end)
+
   @telegram_field_mappings Enum.map(@telegram_field_definitions, fn {field, {obis, _type}} ->
                              {field, obis}
                            end)
 
-  # Build reverse mapping at compile time: OBIS list => field name
-  @obis_to_field_mappings @telegram_field_mappings
-                          |> Enum.reject(fn {_field, obis_str} -> is_nil(obis_str) end)
-                          |> Enum.map(fn {field, obis_str} ->
-                            # Convert "1-3:0.2.8" to [1,3,0,2,8]
-                            obis_list =
-                              obis_str
-                              |> String.replace(["-", ":"], ".")
-                              |> String.split(".")
-                              |> Enum.map(&String.to_integer/1)
+  @doc false
+  @spec lookup([non_neg_integer()]) ::
+          {:telegram, atom(), value_type()} | {:mbus, non_neg_integer(), atom()} | nil
+  def lookup([0, channel | rest]) when is_map_key(@mbus_fields_by_obis, rest) do
+    {:mbus, channel, Map.fetch!(@mbus_fields_by_obis, rest)}
+  end
 
-                            {obis_list, field}
-                          end)
-                          |> Map.new()
+  def lookup(obis_list) do
+    with {field, type} <- Map.get(@telegram_fields_by_obis, obis_list) do
+      {:telegram, field, type}
+    end
+  end
+
+  @doc false
+  @spec mbus_obis(non_neg_integer(), atom()) :: String.t()
+  def mbus_obis(channel, field) do
+    @mbus_field_mappings
+    |> Keyword.fetch!(field)
+    |> String.replace("*", Integer.to_string(channel))
+  end
+
+  # The code announcing the events inside a power failures log:
+  # `1-0:99.97.0(count)(0-0:96.7.19)(timestamp)(duration)...`
+  @doc false
+  @spec power_failure_event() :: [non_neg_integer()]
+  def power_failure_event, do: [0, 0, 96, 7, 19]
 
   @doc """
   Returns the OBIS code string for a given telegram field.
-
-  Used by serialization logic (Telegram.to_string/1).
 
   ## Examples
 
@@ -94,10 +125,7 @@ defmodule DSMR.OBIS do
   def get_obis(_field), do: nil
 
   @doc """
-  Returns the ordered list of telegram fields for serialization.
-
-  The order matches the DSMR specification and is used when converting
-  a Telegram struct to its string representation.
+  Returns the telegram fields in serialization order.
 
   ## Examples
 
@@ -115,9 +143,6 @@ defmodule DSMR.OBIS do
   @doc """
   Returns the field name for a given OBIS code list.
 
-  Used by the parser to map OBIS codes to struct fields.
-  This function is called from Erlang code in dsmr_parser.yrl.
-
   ## Examples
 
       iex> DSMR.OBIS.get_field([1, 3, 0, 2, 8])
@@ -131,7 +156,10 @@ defmodule DSMR.OBIS do
   """
   @spec get_field(list(non_neg_integer())) :: atom() | nil
   def get_field(obis_list) when is_list(obis_list) do
-    Map.get(@obis_to_field_mappings, obis_list)
+    case Map.get(@telegram_fields_by_obis, obis_list) do
+      {field, _type} -> field
+      nil -> nil
+    end
   end
 
   @doc """
@@ -140,12 +168,10 @@ defmodule DSMR.OBIS do
   This is the single source of truth for telegram fields; `DSMR.Telegram`
   derives its struct and typespec from it at compile time.
   """
-  @spec field_definitions() :: [
-          {atom(),
-           {String.t() | nil,
-            :string | :timestamp | {:measurement, format()} | :power_failures_log}}
-        ]
+  @spec field_definitions() :: [{atom(), {String.t(), value_type()}}]
   def field_definitions, do: @telegram_field_definitions
+
+  @type value_type() :: :string | :timestamp | {:measurement, format()} | :power_failures_log
 
   @typedoc """
   Spec-defined measurement value format as `{integer_digits, decimals}`.
@@ -155,11 +181,10 @@ defmodule DSMR.OBIS do
   """
   @type format() :: {non_neg_integer(), non_neg_integer()}
 
-  @measurement_formats Enum.flat_map(@telegram_field_definitions, fn
-                         {field, {_obis, {:measurement, format}}} -> [{field, format}]
-                         _ -> []
-                       end)
-                       |> Map.new()
+  @measurement_formats for {field, {_obis, {:measurement, format}}} <-
+                             @telegram_field_definitions,
+                           into: %{},
+                           do: {field, format}
 
   @doc """
   Returns the spec-defined measurement format for a field, or `nil` when the
@@ -168,7 +193,7 @@ defmodule DSMR.OBIS do
   ## Examples
 
       iex> DSMR.OBIS.get_format(:voltage_l1)
-      {3, 1}
+      {4, 1}
 
       iex> DSMR.OBIS.get_format(:version)
       nil
@@ -179,10 +204,6 @@ defmodule DSMR.OBIS do
   @doc """
   Returns all field-to-OBIS mappings as a map.
   """
-  @all_mappings @telegram_field_mappings
-                |> Enum.reject(fn {_field, obis_str} -> is_nil(obis_str) end)
-                |> Map.new()
-
   @spec all_mappings() :: %{atom() => String.t()}
-  def all_mappings, do: @all_mappings
+  def all_mappings, do: Map.new(@telegram_field_mappings)
 end

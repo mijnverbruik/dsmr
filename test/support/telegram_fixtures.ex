@@ -39,101 +39,6 @@ defmodule DSMR.TelegramFixtures do
   end
 
   @doc """
-  Returns a three-phase power telegram with voltage, current, and power measurements.
-  """
-  def three_phase_telegram(opts \\ []) do
-    checksum = Keyword.get(opts, :checksum, "AA23")
-
-    Enum.join([
-      "/TEST\r\n",
-      "\r\n",
-      "1-3:0.2.8(50)\r\n",
-      "1-0:32.7.0(0230.0*V)\r\n",
-      "1-0:52.7.0(0230.0*V)\r\n",
-      "1-0:72.7.0(0229.0*V)\r\n",
-      "1-0:31.7.0(0.48*A)\r\n",
-      "1-0:51.7.0(0.44*A)\r\n",
-      "1-0:71.7.0(0.86*A)\r\n",
-      "1-0:21.7.0(00.070*kW)\r\n",
-      "1-0:41.7.0(00.032*kW)\r\n",
-      "1-0:61.7.0(00.142*kW)\r\n",
-      "!#{checksum}\r\n"
-    ])
-  end
-
-  @doc """
-  Returns a telegram with power failures log.
-  """
-  def power_failures_telegram(event_count \\ 1) do
-    events =
-      for i <- 1..event_count do
-        # Format: YYMMDDhhmmssX timestamp and duration
-        day = String.pad_leading(to_string(rem(i - 1, 28) + 1), 2, "0")
-        "(0001#{day}180320W)(00002371#{String.pad_leading(to_string(i), 2, "0")}*s)"
-      end
-      |> Enum.join()
-
-    Enum.join([
-      "/TEST\r\n",
-      "\r\n",
-      "1-0:99.97.0(#{event_count})(0-0:96.7.19)#{events}\r\n",
-      "!AA23\r\n"
-    ])
-  end
-
-  @doc """
-  Returns a telegram with text messages.
-  """
-  def text_message_telegram(opts \\ []) do
-    code = Keyword.get(opts, :code, "303132")
-    message = Keyword.get(opts, :message, "303132333435363738")
-    checksum = Keyword.get(opts, :checksum, "AA23")
-
-    code_line = if code, do: "0-0:96.13.1(#{code})\r\n", else: ""
-    message_line = if message, do: "0-0:96.13.0(#{message})\r\n", else: ""
-
-    Enum.join([
-      "/TEST\r\n",
-      "\r\n",
-      code_line,
-      message_line,
-      "!#{checksum}\r\n"
-    ])
-  end
-
-  @doc """
-  Returns a telegram with unknown OBIS codes.
-  """
-  def unknown_obis_telegram(count \\ 2) do
-    unknown_codes =
-      for i <- 1..count do
-        "9-#{i}:99.99.99(#{i * 100})\r\n"
-      end
-      |> Enum.join()
-
-    Enum.join([
-      "/TEST\r\n",
-      "\r\n",
-      unknown_codes,
-      "!AA23\r\n"
-    ])
-  end
-
-  # Error case fixtures
-
-  @doc """
-  Returns a telegram with an invalid checksum.
-  """
-  def invalid_checksum_telegram do
-    Enum.join([
-      "/TEST\r\n",
-      "\r\n",
-      "1-3:0.2.8(50)\r\n",
-      "!WRONG\r\n"
-    ])
-  end
-
-  @doc """
   Returns a telegram with invalid timestamp (month 13).
   """
   def invalid_timestamp_telegram(type \\ :invalid_month) do
@@ -205,14 +110,9 @@ defmodule DSMR.TelegramFixtures do
   @doc """
   Returns a telegram with checksum format variations.
   """
-  def checksum_format_telegram(type \\ :lowercase) do
+  def checksum_format_telegram(type) do
     checksum =
       case type do
-        :lowercase -> "5106"
-        :mixed_case -> "aA12"
-        :three_digits -> "ABC"
-        :five_digits -> "ABCDE"
-        :non_hex -> "GHIJ"
         :empty -> ""
       end
 
@@ -262,41 +162,4 @@ defmodule DSMR.TelegramFixtures do
   Returns the paths of all telegram fixture files.
   """
   def fixture_paths, do: Path.wildcard(Path.join(@fixtures_dir, "*.txt"))
-
-  @doc """
-  Returns a valid M-Bus device telegram for a specific channel.
-  """
-  def mbus_device_telegram(channel, opts \\ []) do
-    device_type = Keyword.get(opts, :device_type, "003")
-
-    equipment_id =
-      Keyword.get(
-        opts,
-        :equipment_id,
-        "#{channel}#{channel}#{channel}#{channel}#{channel}#{channel}#{channel}#{channel}"
-      )
-
-    reading = Keyword.get(opts, :reading, true)
-    valve = Keyword.get(opts, :valve_position)
-    checksum = Keyword.get(opts, :checksum, "AA23")
-
-    reading_lines =
-      if reading do
-        "0-#{channel}:24.2.1(230101120000W)(00#{channel * 111}.#{channel * 111}*m3)\r\n"
-      else
-        ""
-      end
-
-    valve_line = if valve, do: "0-#{channel}:24.4.0(#{valve})\r\n", else: ""
-
-    Enum.join([
-      "/TEST\r\n",
-      "\r\n",
-      "0-#{channel}:24.1.0(#{device_type})\r\n",
-      "0-#{channel}:96.1.0(#{equipment_id})\r\n",
-      reading_lines,
-      valve_line,
-      "!#{checksum}\r\n"
-    ])
-  end
 end

@@ -44,13 +44,16 @@ not by editing the changelog.
 
 ## Architecture & Structure
 
-**DSMR** is an Elixir library for parsing Dutch Smart Meter Requirements telegrams. Uses a **two-stage parsing architecture**:
+**DSMR** is an Elixir library for parsing Dutch Smart Meter Requirements telegrams. Parsing runs in **three stages**, all driven by the `DSMR.OBIS` tables:
 
 - **Stage 1 (Lexer)**: `src/dsmr_lexer.xrl` - Tokenizes raw telegram data using leex
-- **Stage 2 (Parser)**: `src/dsmr_parser.yrl` - Transforms tokens to `DSMR.Telegram` struct using yecc
+- **Stage 2 (Grammar)**: `src/dsmr_parser.yrl` - Pure syntax: turns tokens into `{header, checksum, [{obis_list, attributes}]}` using yecc. It knows no field names.
+- **Stage 3 (Builder)**: `lib/dsmr/parser.ex` - Looks each OBIS code up in `DSMR.OBIS` and builds the `DSMR.Telegram`. The only producer of `DSMR.ParseError`; internal errors are thrown with `error!/1` and caught in `parse/2`.
+- **Serializer**: `DSMR.Telegram.to_string/1` walks the same `DSMR.OBIS` tables in the other direction.
 - **Core modules** (`lib/dsmr/`): `parser.ex`, `obis.ex`, `telegram.ex`, `measurement.ex`, `crc16.ex`, `mbus_device.ex`, `timestamp.ex`
 - **Key entry point**: `DSMR.parse(telegram, opts)` - Main parsing function
-- **OBIS mapping**: `DSMR.OBIS` module is single source of truth for field-to-OBIS mappings
+- **OBIS mapping**: `DSMR.OBIS` is the single source of truth for every OBIS code: telegram fields (with value type and number format) and M-Bus fields. Adding a telegram field means adding a row there; the struct, typespec, parser and serializer follow. An M-Bus field also needs a `DSMR.MBusDevice` key and a line in `mbus_device_lines/1` in `lib/dsmr/telegram.ex`.
+- **Timestamp wire format**: `DSMR.Timestamp.decode/2` and `encode/1`
 - **Directory**: `src/` (Erlang .xrl/.yrl), `lib/dsmr/` (Elixir), `test/support/` (fixtures)
 - **OBIS format**: `"1-0:1.8.1"` → `[1,0,1,8,1]`; M-Bus wildcards: `"0-*:24.1.0"` (channel in pos 1)
 - **Versions**: Supports DSMR v2.2, v3.0, v4.x, v5.x
@@ -59,26 +62,27 @@ not by editing the changelog.
 ## Data Structures
 
 - **`DSMR.Telegram`**: `header`, `checksum`, `version`, `measured_at`, `equipment_id`, `electricity_{delivered|returned}_{1|2}`, `electricity_{tariff_indicator|currently_{delivered|returned}}`, `voltage_l{1|2|3}`, `phase_power_current_l{1|2|3}`, `currently_{delivered|returned}_l{1|2|3}`, `power_failures_{count|long_count|log}`, `voltage_{sags|swells}_l{1|2|3}_count`, `actual_{threshold_electricity|switch_position}`, `text_message{|_code}`, `mbus_devices` (list), `unknown_fields` (list)
-- **`DSMR.Measurement`**: `value` (float | Decimal), `unit` (string: "kWh", "kW", "V", "A", "m3", "s")
+- **`DSMR.Measurement`**: `value` (integer | float | Decimal), `unit` (string: "kWh", "kW", "V", "A", "m3", "s"), `raw` (exact telegram text, `nil` when hand-built)
 - **`DSMR.Timestamp`**: `value` (NaiveDateTime, 2000-2099 range), `dst` ("W" | "S" | nil)
 - **`DSMR.MBusDevice`**: `channel` (1-4), `device_type`, `equipment_id`, `valve_position`, `last_reading_{value|measured_at}`
 
 ## Public API
 
 - **`DSMR.parse(string, opts \\ [])`** → `{:ok, %Telegram{}}` | `{:error, %ParseError{}}` | `{:error, %ChecksumError{}}`
-  - Options: `checksum: true|false` (default: true), `floats: :native|:decimals` (default: :native)
+  - Options: `checksum: true|false` (default: true), `floats: :native|:decimals` (default: :native), `lenient: true|false` (default: false)
 - **`DSMR.parse!(string, opts \\ [])`** → `%Telegram{}` | raises
 - **`DSMR.Telegram.to_string(telegram)`** → binary (round-trip serialization)
 - **`DSMR.OBIS.get_field(obis_list)`** → atom | nil (e.g., `[1,0,1,8,1]` → `:electricity_delivered_1`)
 - **`DSMR.OBIS.get_obis(field)`** → string | nil (e.g., `:electricity_delivered_1` → `"1-0:1.8.1"`)
-- **`DSMR.CRC16.checksum(input)`** → 4-char hex string (CRC-16-IBM/0xA001)
+- **`DSMR.CRC16.checksum(input)`** (internal, `@moduledoc false`) → 4-char hex string (CRC-16-IBM/0xA001)
 
 ## Test Fixtures
 
 Available in `TelegramFixtures` (`test/support/telegram_fixtures.ex`):
 
-- **Valid**: `basic_telegram/1`, `max_mbus_telegram/0`, `three_phase_telegram/1`, `power_failures_telegram/1`, `text_message_telegram/1`, `unknown_obis_telegram/1`, `full_featured_telegram/0`, `dsmr_v{22|30|40}_telegram/0`
-- **Errors**: `invalid_checksum_telegram/0`, `invalid_timestamp_telegram/1`, `invalid_measurement_telegram/1`, `truncated_telegram/1`, `malformed_structure_telegram/1`
+- **Real telegrams**: `fixture!/1` and `fixture_paths/0` read `test/fixtures/telegrams/*.txt` (CRLF and checksums intact)
+- **Built**: `basic_telegram/1`, `max_mbus_telegram/0`, `header_variation_telegram/1`
+- **Errors**: `invalid_timestamp_telegram/1`, `invalid_measurement_telegram/1`, `truncated_telegram/1`, `malformed_structure_telegram/1`, `checksum_format_telegram/1`, `line_ending_telegram/1`
 
 ## Code Style & Conventions
 

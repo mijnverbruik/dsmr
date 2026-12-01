@@ -79,25 +79,19 @@ defmodule DSMR do
   @spec parse(binary(), [parse_opt()]) ::
           {:ok, Telegram.t()} | {:error, ParseError.t() | ChecksumError.t()}
   def parse(string, options \\ []) when is_binary(string) and is_list(options) do
-    validate_checksum = Keyword.get(options, :checksum, true)
+    lenient = Keyword.get(options, :lenient, false)
+    string = if lenient, do: restore_crlf(string), else: string
+    parser_opts = %{floats: Keyword.get(options, :floats, :native), lenient: lenient}
 
-    string =
-      if Keyword.get(options, :lenient, false) do
-        normalize_line_endings(string)
-      else
-        string
-      end
-
-    with {:ok, telegram} <- do_parse(string, options),
-         :ok <- validate_checksum(string, telegram, validate_checksum) do
+    with {:ok, telegram} <- Parser.parse(string, parser_opts),
+         :ok <- validate_checksum(string, telegram, Keyword.get(options, :checksum, true)) do
       {:ok, telegram}
     end
   end
 
-  # Restores CRLF line endings on input whose carriage returns were stripped
-  # (e.g. by a serial reader). Meters compute the CRC over the original CRLF
-  # bytes, so checksum validation also runs on the normalized string.
-  defp normalize_line_endings(string) do
+  # Meters compute the CRC over CRLF line endings, so checksum validation
+  # needs them back when a serial reader stripped the carriage returns.
+  defp restore_crlf(string) do
     string
     |> String.replace("\r\n", "\n")
     |> String.replace("\n", "\r\n")
@@ -110,8 +104,8 @@ defmodule DSMR do
   defp validate_checksum(_string, %Telegram{checksum: "", version: nil}, true), do: :ok
 
   defp validate_checksum(string, %Telegram{checksum: expected}, true) do
-    # A successfully parsed telegram always ends with "!" <> checksum <> "\r\n",
-    # and the CRC16 covers everything up to and including the "!".
+    # The grammar guarantees the telegram ends with "!" <> checksum <> "\r\n";
+    # the CRC16 covers everything up to and including the "!".
     crc_length = byte_size(string) - byte_size(expected) - 2
     actual = DSMR.CRC16.checksum(binary_part(string, 0, crc_length))
 
@@ -120,34 +114,5 @@ defmodule DSMR do
     else
       {:error, %ChecksumError{expected: expected, actual: actual}}
     end
-  end
-
-  defp do_parse(string, options) do
-    case Parser.parse(string, options) do
-      {:ok, _telegram} = result ->
-        result
-
-      # errors already built by the parser pass through unchanged
-      {:error, %ParseError{}} = error ->
-        error
-
-      # handle leex errors: {:error, {Line, Module, Reason}, Tokens}
-      {:error, error, _} ->
-        {:error, format_parse_error(error)}
-
-      # handle yecc errors: {:error, {Line, Module, Message}}
-      {:error, error} ->
-        {:error, format_parse_error(error)}
-    end
-  end
-
-  defp format_parse_error({line, :dsmr_lexer, reason}) do
-    detail = :dsmr_lexer.format_error(reason)
-    %DSMR.ParseError{message: "unexpected character while parsing (line #{line}: #{detail})"}
-  end
-
-  defp format_parse_error({line, :dsmr_parser, message}) do
-    detail = if is_list(message), do: IO.iodata_to_binary(message), else: inspect(message)
-    %DSMR.ParseError{message: "unexpected token while parsing (line #{line}: #{detail})"}
   end
 end

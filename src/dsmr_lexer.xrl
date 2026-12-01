@@ -34,13 +34,10 @@ Erlang code.
 
 to_obis(TokenChars) ->
   Tokens = string:tokens(TokenChars, "-:."),
-  [A, B, C, D, E] = lists:map(fun list_to_integer/1, Tokens),
-  %% Extract channel from second position (for MBus devices)
-  {[A, B, C, D, E], B}.
+  lists:map(fun list_to_integer/1, Tokens).
 
 %% A timestamp is exactly 12 digits (YYMMDDhhmmss) plus a DST marker; the
 %% rule matches longer digit runs so they can be rejected with a clean error.
-%% Decoding the digits is left to the Elixir parser (DSMR.Parser).
 to_timestamp(TokenChars, TokenLine, 13) ->
   Digits = lists:sublist(TokenChars, 12),
   DSTChar = lists:last(TokenChars),

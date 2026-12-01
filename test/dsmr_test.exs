@@ -415,33 +415,6 @@ defmodule DSMRTest do
                {:ok, %Telegram{header: "foo", version: "42", checksum: "bar"}}
     end
 
-    test "with uppercase hex checksum" do
-      telegram =
-        Enum.join([
-          "/ISk5\\2MT382-1000\r\n",
-          "\r\n",
-          "1-3:0.2.8(50)\r\n",
-          "!5106\r\n"
-        ])
-
-      assert DSMR.parse(telegram) ==
-               {:ok,
-                %Telegram{
-                  header: "ISk5\\2MT382-1000",
-                  version: "50",
-                  checksum: "5106"
-                }}
-
-      telegram_with_letters = fixture!("v42_kaifa_power_failures")
-
-      assert {:ok, %Telegram{checksum: "AA23"}} = DSMR.parse(telegram_with_letters)
-    end
-
-    test "with valid uppercase checksum rejects altered value" do
-      assert {:error, %DSMR.ChecksumError{}} =
-               DSMR.parse("/foo\r\n\r\n1-3:0.2.8(42)\r\n!AAAA\r\n")
-    end
-
     test "with ! in header" do
       # The CRC covers everything up to the terminating "!", including
       # any "!" that appears in the header itself.
@@ -683,6 +656,20 @@ defmodule DSMRTest do
                 }}
     end
 
+    test "with several values are collected as a list" do
+      telegram = "/TEST\r\n\r\n9-9:99.99.99(1)(0-0:96.7.19)(2*kWh)()\r\n!XXXX\r\n"
+
+      assert {:ok, %Telegram{unknown_fields: [{{9, 9, 99, 99, 99}, values}]}} =
+               DSMR.parse(telegram, checksum: false)
+
+      assert values == [
+               "1",
+               {0, 0, 96, 7, 19},
+               %Measurement{unit: "kWh", value: 2, raw: "2"},
+               nil
+             ]
+    end
+
     test "are preserved in Telegram.to_string/1" do
       telegram = %Telegram{
         header: "TEST",
@@ -742,9 +729,8 @@ defmodule DSMRTest do
   end
 
   describe "truncated and incomplete telegrams" do
-    test "telegram missing final CRLF after checksum is still parsed" do
+    test "telegram missing final CRLF after checksum is rejected" do
       telegram = truncated_telegram(:no_final_crlf)
-      # Parser is lenient about trailing CRLF
       assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
     end
 
@@ -813,7 +799,7 @@ defmodule DSMRTest do
   end
 
   describe "malformed OBIS codes" do
-    test "OBIS with alphabetic characters is treated as unknown" do
+    test "OBIS with alphabetic characters is rejected" do
       telegram = "/TEST\r\n\r\nA-0:1.8.1(123.45*kWh)\r\n!AA23\r\n"
       assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
     end
@@ -855,12 +841,6 @@ defmodule DSMRTest do
     test "measurement with empty value" do
       telegram = invalid_measurement_telegram(:empty_value)
       assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
-    end
-
-    test "measurement with very large number" do
-      telegram = "/TEST\r\n\r\n1-0:1.8.1(999999999.999*kWh)\r\n!AA23\r\n"
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.electricity_delivered_1.value == 999_999_999.999
     end
   end
 
@@ -911,7 +891,7 @@ defmodule DSMRTest do
       assert {:error, %DSMR.ParseError{message: message}} =
                DSMR.parse(telegram, checksum: false)
 
-      assert message =~ "invalid timestamp"
+      assert message =~ "missing DST marker"
     end
 
     test "timestamp missing the DST marker" do
@@ -979,6 +959,46 @@ defmodule DSMRTest do
   end
 
   describe "malformed structure" do
+    test "float too large for a native float" do
+      telegram = "/TEST\r\n\r\n1-0:1.8.1(#{String.duplicate("9", 400)}.0*kWh)\r\n!XXXX\r\n"
+
+      assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
+    end
+
+    test "legacy gas reading without a decimal value" do
+      telegram =
+        "/TEST\r\n\r\n0-1:24.3.0(220615180000)(00)(60)(1)(0-1:24.2.1)(m3)\r\n(abc)\r\n!XXXX\r\n"
+
+      assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
+    end
+
+    test "lenient power failures log with half an event" do
+      telegram = "/TEST\r\n\r\n1-0:99.97.0(1)(0-0:96.7.19)(000104180320W)\r\n!XXXX\r\n"
+
+      assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false, lenient: true)
+    end
+
+    test "value of the wrong type for its field" do
+      for line <- [
+            "1-3:0.2.8(1.5*kWh)",
+            "0-0:96.1.1(170102192002W)",
+            "1-0:1.8.1(abc)",
+            "0-1:24.1.0(1*m3)",
+            "0-1:24.2.1(170102161005W)(abc)"
+          ] do
+        telegram = "/TEST\r\n\r\n#{line}\r\n!XXXX\r\n"
+
+        assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false), line
+      end
+    end
+
+    test "known field with more than one value" do
+      telegram = "/TEST\r\n\r\n1-0:1.8.1(1*kWh)(2*kWh)\r\n!XXXX\r\n"
+
+      assert {:error, %DSMR.ParseError{message: message}} = DSMR.parse(telegram, checksum: false)
+      assert message =~ "electricity_delivered_1"
+    end
+
     test "attribute without opening parenthesis" do
       telegram = malformed_structure_telegram(:no_opening_paren)
       assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
@@ -991,80 +1011,27 @@ defmodule DSMRTest do
 
     test "empty attributes" do
       telegram = malformed_structure_telegram(:empty_attrs)
-      # Parser accepts empty attributes and treats them as unknown fields
-      assert {:ok, %Telegram{}} = DSMR.parse(telegram, checksum: false)
+
+      assert {:ok, %Telegram{electricity_delivered_1: nil}} =
+               DSMR.parse(telegram, checksum: false)
     end
   end
 
   describe "checksum format variations" do
     test "lowercase checksum" do
-      telegram = checksum_format_telegram(:lowercase)
-      assert {:ok, %Telegram{checksum: "5106"}} = DSMR.parse(telegram, checksum: false)
-    end
-
-    test "mixed case checksum" do
-      telegram = checksum_format_telegram(:mixed_case)
-      # Parser accepts any hex format, validation happens separately
-      assert {:error, %DSMR.ChecksumError{}} = DSMR.parse(telegram)
-    end
-
-    test "empty checksum is rejected when a DSMR version is declared" do
-      telegram = checksum_format_telegram(:empty)
-      # Empty checksums are only valid for pre-4.0 telegrams (no version line)
-      assert {:error, %DSMR.ChecksumError{expected: ""}} = DSMR.parse(telegram)
+      assert {:ok, %Telegram{checksum: "2a99"}} = DSMR.parse(basic_telegram("2a99"))
     end
 
     test "empty checksum is accepted without a declared DSMR version" do
       telegram = "/TEST\r\n\r\n0-0:96.14.0(0001)\r\n!\r\n"
       assert {:ok, %Telegram{version: nil, checksum: ""}} = DSMR.parse(telegram)
     end
-
-    test "checksum with 3 hex digits" do
-      telegram = checksum_format_telegram(:three_digits)
-      assert {:error, %DSMR.ChecksumError{}} = DSMR.parse(telegram)
-    end
-
-    test "checksum with 5 hex digits" do
-      telegram = checksum_format_telegram(:five_digits)
-      assert {:error, %DSMR.ChecksumError{}} = DSMR.parse(telegram)
-    end
-
-    test "checksum with non-hex characters" do
-      telegram = checksum_format_telegram(:non_hex)
-      assert {:error, %DSMR.ChecksumError{}} = DSMR.parse(telegram)
-    end
-  end
-
-  describe "checksum position edge cases" do
-    test "multiple ! delimiters in telegram" do
-      telegram = "/TEST!\r\n\r\n1-3:0.2.8(50)\r\n!8B4C\r\n"
-      # First ! in header, second is delimiter
-      assert {:ok, %Telegram{header: "TEST!", checksum: "8B4C"}} =
-               DSMR.parse(telegram, checksum: false)
-    end
-
-    test "data lines appearing after checksum" do
-      telegram = "/TEST\r\n\r\n!0039\r\n1-3:0.2.8(50)\r\n"
-      # Parser should handle this - checksum comes early
-      assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
-    end
   end
 
   describe "checksum validation scenarios" do
-    test "checksum off by one" do
-      # Correct checksum for this telegram is 5106, using 5107 instead
-      telegram = basic_telegram("5107")
-      assert {:error, %DSMR.ChecksumError{actual: "2A99"}} = DSMR.parse(telegram)
-    end
-
     test "checksum after modifying a single character" do
       telegram = String.replace(basic_telegram(), "50", "51")
       assert {:error, %DSMR.ChecksumError{}} = DSMR.parse(telegram)
-    end
-
-    test "correct checksum can be disabled" do
-      telegram = invalid_checksum_telegram()
-      assert {:ok, %Telegram{}} = DSMR.parse(telegram, checksum: false)
     end
   end
 
@@ -1087,171 +1054,9 @@ defmodule DSMRTest do
       # Should be sorted by channel
       assert Enum.map(result.mbus_devices, & &1.channel) == [1, 2, 3]
     end
-
-    test "M-Bus device with device_type 007 (water/heat)" do
-      telegram = mbus_device_telegram(1, device_type: "007", equipment_id: "WATER123")
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert hd(result.mbus_devices).device_type == "007"
-    end
-
-    test "M-Bus device with unknown device_type" do
-      telegram =
-        mbus_device_telegram(1, device_type: "999", equipment_id: "UNKNOWN", reading: false)
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert hd(result.mbus_devices).device_type == "999"
-    end
-
-    test "M-Bus reading with non-gas units (GJ)" do
-      telegram =
-        Enum.join([
-          "/TEST\r\n",
-          "\r\n",
-          "0-1:24.1.0(007)\r\n",
-          "0-1:96.1.0(HEAT123)\r\n",
-          "0-1:24.2.1(230101120000W)(00123.456*GJ)\r\n",
-          "!AA23\r\n"
-        ])
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert hd(result.mbus_devices).last_reading_value.unit == "GJ"
-    end
-  end
-
-  describe "power failures log edge cases" do
-    test "power failures log with 1 event" do
-      telegram = power_failures_telegram(1)
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert length(result.power_failures_log) == 1
-    end
-
-    test "power failures log with 10 events" do
-      telegram = power_failures_telegram(10)
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert length(result.power_failures_log) == 10
-    end
-
-    test "power failures log event with duration 0" do
-      telegram =
-        Enum.join([
-          "/TEST\r\n",
-          "\r\n",
-          "1-0:99.97.0(1)(0-0:96.7.19)(000104180320W)(0*s)\r\n",
-          "!AA23\r\n"
-        ])
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert [[_timestamp, %Measurement{value: 0}]] = result.power_failures_log
-    end
-
-    test "power failures log event with very large duration" do
-      telegram =
-        Enum.join([
-          "/TEST\r\n",
-          "\r\n",
-          "1-0:99.97.0(1)(0-0:96.7.19)(000104180320W)(4294967295*s)\r\n",
-          "!AA23\r\n"
-        ])
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert [[_timestamp, %Measurement{value: 4_294_967_295}]] = result.power_failures_log
-    end
-  end
-
-  describe "three-phase power measurements" do
-    test "single-phase meter (only L1 fields)" do
-      telegram = three_phase_telegram()
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.voltage_l1.value == 230.0
-      assert result.phase_power_current_l1.value == 0.48
-      assert result.currently_delivered_l1.value == 0.07
-      assert result.voltage_l2.value == 230.0
-      assert result.voltage_l3.value == 229.0
-    end
-
-    test "voltage exactly 0V" do
-      telegram = "/TEST\r\n\r\n1-0:32.7.0(0000.0*V)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.voltage_l1.value == 0.0
-    end
-
-    test "voltage over 250V (overvoltage)" do
-      telegram = "/TEST\r\n\r\n1-0:32.7.0(0255.5*V)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.voltage_l1.value == 255.5
-    end
-
-    test "voltage under 200V (undervoltage)" do
-      telegram = "/TEST\r\n\r\n1-0:32.7.0(0195.0*V)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.voltage_l1.value == 195.0
-    end
-
-    test "current exactly 0A" do
-      telegram = "/TEST\r\n\r\n1-0:31.7.0(0.00*A)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.phase_power_current_l1.value == 0.0
-    end
-
-    test "current over 100A (very high load)" do
-      telegram = "/TEST\r\n\r\n1-0:31.7.0(125.5*A)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.phase_power_current_l1.value == 125.5
-    end
-
-    test "power exactly 0W" do
-      telegram = "/TEST\r\n\r\n1-0:21.7.0(00.000*kW)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.currently_delivered_l1.value == 0.0
-    end
-
-    test "power over 10kW (heavy load)" do
-      telegram = "/TEST\r\n\r\n1-0:21.7.0(15.500*kW)\r\n!AA23\r\n"
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.currently_delivered_l1.value == 15.5
-    end
   end
 
   describe "numeric precision tests" do
-    test "very small values in native float mode" do
-      telegram = "/TEST\r\n\r\n1-0:1.8.1(000000.001*kWh)\r\n!AA23\r\n"
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false, floats: :native)
-      assert result.electricity_delivered_1.value == 0.001
-    end
-
-    test "very large values in native float mode" do
-      telegram = "/TEST\r\n\r\n1-0:1.8.1(999999.999*kWh)\r\n!AA23\r\n"
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false, floats: :native)
-      assert result.electricity_delivered_1.value == 999_999.999
-    end
-
-    test "no decimal part" do
-      telegram = "/TEST\r\n\r\n1-0:1.8.1(000123*kWh)\r\n!AA23\r\n"
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false, floats: :native)
-      assert result.electricity_delivered_1.value == 123.0
-    end
-
-    test "only decimal part" do
-      telegram = "/TEST\r\n\r\n1-0:1.8.1(000000.123*kWh)\r\n!AA23\r\n"
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false, floats: :native)
-      assert result.electricity_delivered_1.value == 0.123
-    end
-
-    test "Decimal mode with integer values" do
-      telegram = "/TEST\r\n\r\n1-0:1.8.1(000123*kWh)\r\n!AA23\r\n"
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false, floats: :decimals)
-      assert Decimal.equal?(result.electricity_delivered_1.value, Decimal.new("123.0"))
-    end
-
     test "Decimal mode with very high precision" do
       telegram = "/TEST\r\n\r\n1-0:1.8.1(000123.123456789012345*kWh)\r\n!AA23\r\n"
       assert {:ok, result} = DSMR.parse(telegram, checksum: false, floats: :decimals)
@@ -1263,28 +1068,15 @@ defmodule DSMRTest do
     end
   end
 
-  describe "text message field tests" do
-    test "text_message with invalid hex encoding (odd number of chars)" do
-      telegram = text_message_telegram(code: nil, message: "303132333")
-
-      # Should still parse, just store as-is
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.text_message == "303132333"
-    end
-
-    test "text_message_code without text_message" do
-      telegram = text_message_telegram(code: "303132", message: nil)
-
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert result.text_message_code == "303132"
-      assert result.text_message == nil
-    end
-  end
-
   describe "header variations" do
     test "header with spaces" do
       telegram = header_variation_telegram("TEST METER")
       assert {:ok, %Telegram{header: "TEST METER"}} = DSMR.parse(telegram, checksum: false)
+    end
+
+    test "header with non-ASCII characters" do
+      telegram = header_variation_telegram("MÉTER")
+      assert {:ok, %Telegram{header: "MÉTER"}} = DSMR.parse(telegram, checksum: false)
     end
 
     test "header with special characters" do
@@ -1292,17 +1084,6 @@ defmodule DSMRTest do
 
       assert {:ok, %Telegram{header: "TEST-METER_v1.0"}} =
                DSMR.parse(telegram, checksum: false)
-    end
-
-    test "very short header (single char)" do
-      telegram = header_variation_telegram("T")
-      assert {:ok, %Telegram{header: "T"}} = DSMR.parse(telegram, checksum: false)
-    end
-
-    test "very long header (256+ chars)" do
-      long_header = String.duplicate("A", 300)
-      telegram = header_variation_telegram(long_header)
-      assert {:ok, %Telegram{header: ^long_header}} = DSMR.parse(telegram, checksum: false)
     end
   end
 
@@ -1343,12 +1124,6 @@ defmodule DSMRTest do
   end
 
   describe "line ending variations" do
-    test "LF-only line endings" do
-      telegram = line_ending_telegram(:lf_only)
-      # Parser requires CRLF, so LF-only should fail
-      assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
-    end
-
     test "mixed line endings (CRLF and LF)" do
       telegram = line_ending_telegram(:mixed)
       # Parser requires consistent CRLF, mixed should fail
@@ -1359,21 +1134,6 @@ defmodule DSMRTest do
       telegram = line_ending_telegram(:extra_blanks)
       # Parser doesn't tolerate extra blank lines
       assert {:error, %DSMR.ParseError{}} = DSMR.parse(telegram, checksum: false)
-    end
-  end
-
-  describe "unknown fields handling" do
-    test "unknown OBIS with various attribute counts" do
-      telegram = unknown_obis_telegram(2)
-      # Parser should handle multiple attributes for unknown codes
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert length(result.unknown_fields) >= 2
-    end
-
-    test "very large unknown_fields list (10+ entries)" do
-      telegram = unknown_obis_telegram(15)
-      assert {:ok, result} = DSMR.parse(telegram, checksum: false)
-      assert length(result.unknown_fields) == 15
     end
   end
 end

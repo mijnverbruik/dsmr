@@ -14,7 +14,6 @@ defmodule DSMR.Timestamp do
           dst: binary() | nil
         }
 
-  # Dutch local time: UTC+1 in winter ("W"), UTC+2 in summer ("S").
   @dst_offsets %{"W" => 3600, "S" => 7200}
 
   @doc """
@@ -54,5 +53,30 @@ defmodule DSMR.Timestamp do
       _ ->
         {:error, :missing_dst}
     end
+  end
+
+  # Telegrams write timestamps as YYMMDDhhmmss, counting years from 2000.
+  @doc false
+  @spec decode(binary(), binary() | nil) :: {:ok, t()} | :error
+  def decode(digits, dst) do
+    with <<year::binary-2, month::binary-2, day::binary-2, hour::binary-2, minute::binary-2,
+           second::binary-2>> <- digits,
+         [{year, ""}, {month, ""}, {day, ""}, {hour, ""}, {minute, ""}, {second, ""}] <-
+           Enum.map([year, month, day, hour, minute, second], &Integer.parse/1),
+         {:ok, value} <- NaiveDateTime.new(2000 + year, month, day, hour, minute, second) do
+      {:ok, %__MODULE__{value: value, dst: dst}}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc false
+  @spec encode(t()) :: iodata()
+  def encode(%__MODULE__{value: value, dst: dst}) do
+    digits =
+      [value.year - 2000, value.month, value.day, value.hour, value.minute, value.second]
+      |> Enum.map(&(&1 |> Integer.to_string() |> String.pad_leading(2, "0")))
+
+    [digits, dst || ""]
   end
 end

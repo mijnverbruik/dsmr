@@ -12,18 +12,13 @@ defmodule DSMR.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
       compilers: [:leex, :yecc] ++ Mix.compilers(),
-
-      # Hex
       package: package(),
       description: "A library for parsing Dutch Smart Meter Requirements (DSMR) telegram data",
-
-      # Docs
       name: "DSMR",
       docs: docs()
     ]
   end
 
-  # Specifies which paths to compile per environment.
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_), do: ["lib"]
 
@@ -42,16 +37,8 @@ defmodule DSMR.MixProject do
       main: "DSMR",
       source_ref: "v#{@version}",
       source_url: @source_url,
-      extras: [
-        "examples/connect_to_dsmr_meter.livemd",
-        "examples/dummy_smartmeter.livemd"
-      ],
-      groups_for_extras: [
-        Examples: [
-          "examples/connect_to_dsmr_meter.livemd",
-          "examples/dummy_smartmeter.livemd"
-        ]
-      ]
+      extras: Path.wildcard("examples/*.livemd"),
+      groups_for_extras: [Examples: ~r"^examples/"]
     ]
   end
 

@@ -303,20 +303,10 @@ defmodule DummyMeter do
   end
 
   defp calculate_checksum(telegram_string) do
-    # Extract data between / and ! (inclusive of !)
-    data =
-      telegram_string
-      |> String.split("/", parts: 2)
-      |> List.last()
-
-    # Calculate CRC16
-    crc = DSMR.CRC16.calculate(data)
-
-    # Return as uppercase hex string
-    crc
-    |> Integer.to_string(16)
-    |> String.pad_leading(4, "0")
-    |> String.upcase()
+    # The CRC16 covers everything up to and including the "!"
+    telegram_string
+    |> String.replace_suffix("0000\r\n", "")
+    |> DSMR.CRC16.checksum()
   end
 end
 ```

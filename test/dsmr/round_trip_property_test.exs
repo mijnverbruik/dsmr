@@ -64,9 +64,11 @@ defmodule DSMR.RoundTripPropertyTest do
   # No known OBIS code has a third group above 99, so these never collide.
   defp unknown_field do
     group = integer(0..255)
-    value = one_of([constant(nil), text(), measurement(), timestamp(["W", "S"])])
+    obis = tuple({group, group, group, group, group})
+    value = one_of([constant(nil), text(), measurement(), timestamp(["W", "S"]), obis])
+    values = one_of([value, list_of(value, min_length: 2, max_length: 3)])
 
-    tuple({tuple({group, group, integer(100..255), group, group}), value})
+    tuple({tuple({group, group, integer(100..255), group, group}), values})
   end
 
   defp optional(generator), do: one_of([constant(nil), generator])
