@@ -24,8 +24,12 @@ jobs:
     needs: [release-please]
     runs-on: ubuntu-latest
     if: ${{ needs.release-please.outputs.release_created }}
+    # Must match the environment configured for the workload identity on hex.pm.
+    environment: release
     permissions:
       contents: write
+      # Lets Hex exchange a GitHub OIDC token for a short-lived publish token.
+      id-token: write
     env:
       MIX_ENV: dev
     steps:
@@ -43,5 +47,3 @@ jobs:
       - run: mix deps.get
       - run: mix hex.build
       - run: mix hex.publish --yes
-        env:
-          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
