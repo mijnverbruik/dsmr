@@ -2,7 +2,7 @@ defmodule DSMR.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/mijnverbruik/dsmr"
-  @version "1.1.1"
+  @version "2.0.0"
 
   def project do
     [
